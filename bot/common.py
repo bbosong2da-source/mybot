@@ -124,12 +124,15 @@ async def load_today(r, space: dict, today: dt.date, state=None) -> TodayView:
 
 
 async def send_to_space(bot, space: dict, text: str, markup=None, **kwargs):
+    from . import lastmsg
     try:
-        return await bot.send_message(
+        sent = await bot.send_message(
             chat_id=space["chat_id"],
             message_thread_id=space["thread_id"] or None,
             text=text, reply_markup=markup, **kwargs,
         )
+        lastmsg.note(space["chat_id"], space["thread_id"], getattr(sent, "message_id", None))
+        return sent
     except Forbidden as e:
         log.warning("전송 차단됨 space=%s: %s", space.get("id"), e)
     except TelegramError as e:

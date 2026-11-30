@@ -695,6 +695,25 @@ async def cmd_recite_status(update: Update, context):
 # ---------------------------------------------------------------------------
 # 시간대별 카드 발송 (jobs.minute_job에서 호출)
 # ---------------------------------------------------------------------------
+async def deliver_slot_card(context, space: dict, today: dt.date, text: str, markup) -> None:
+    """시간대 카드 보내기. 오늘 보낸 이전 카드가 아직 채팅방 맨 아래(그 뒤로 어떤 메시지도 없음)면
+    새 메시지 대신 그 카드를 다음 카드로 바꾼다. 하루의 첫 카드는 알림이 가도록 항상 새 메시지.
+    (텔레그램은 메시지를 수정하면 알림을 보내지 않는다)"""
+    from . import lastmsg
+    cards: dict = context.bot_data.setdefault("recite_card_msg", {})
+    prev = cards.get(space["id"])
+    if prev and prev[0] == today and lastmsg.last(space["chat_id"], space["thread_id"]) == prev[1]:
+        try:
+            await context.bot.edit_message_text(chat_id=space["chat_id"], message_id=prev[1],
+                                                text=text, reply_markup=markup)
+            return
+        except Exception as e:   # 지워졌거나 수정할 수 없으면 새로 보냄
+            log.info("암송 카드 제자리 갱신 실패, 새로 보냄: %s", e)
+    sent = await send_to_space(context.bot, space, text, markup)
+    if sent is not None:
+        cards[space["id"]] = (today, sent.message_id)
+
+
 async def issue_recite_slots(context, spaces: list[dict], now: dt.datetime, gap: float = 0.05):
     if now.minute > CATCH_UP_MINUTES:
         return
@@ -745,7 +764,7 @@ async def issue_recite_slots(context, spaces: list[dict], now: dt.datetime, gap:
                 continue
             text, markup = await render_item(r, member, today, rec["queue"], batch[0],
                                              _first_stage(rec["queue"][batch[0]]))
-            await send_to_space(context.bot, space, text, markup)
+            await deliver_slot_card(context, space, today, text, markup)
         except Exception:
             log.exception("암송 카드 발송 실패 space=%s", space.get("id"))
         await asyncio.sleep(gap)

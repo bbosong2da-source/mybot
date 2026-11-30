@@ -6,10 +6,11 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from telegram import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 from telegram.constants import ParseMode
+from telegram import Update
 from telegram.ext import (ApplicationBuilder, CallbackQueryHandler, CommandHandler, Defaults,
-                          MessageHandler, filters)
+                          MessageHandler, TypeHandler, filters)
 
-from bot import admin, callbacks, handlers, jobs, quiz_handlers, recite_handlers
+from bot import admin, callbacks, handlers, jobs, lastmsg, quiz_handlers, recite_handlers
 from bot.config import (ADMIN_ID, BOT_TOKEN, MORNING_HOUR, PORT, SUPABASE_KEY, SUPABASE_URL, TZ)
 from bot.storage import MemoryRepo, SupabaseRepo
 
@@ -83,6 +84,8 @@ def build_app():
            .post_init(post_init).build())
     app.bot_data["repo"] = make_repo()
 
+    # 다른 모든 처리보다 먼저(group=-1): 방마다 최근 메시지 번호를 기억 (암송 카드 제자리 갱신용)
+    app.add_handler(TypeHandler(Update, lastmsg.track_update), group=-1)
     cmd = lambda names, fn: app.add_handler(CommandHandler(names, fn))
     cmd(["start", "s", "help"], handlers.cmd_start)
     cmd(["l", "list"], handlers.cmd_list)
