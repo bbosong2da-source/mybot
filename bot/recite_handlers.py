@@ -26,7 +26,7 @@ from .config import ADMIN_ID
 from .quiz import parse_hours, quiz_streak
 from .recite import (COURSE, DAILY_CHOICES, DEFAULT_HOURS, GRADE_LABELS, ReciteStatus,
                      apply_grade, assign_slot, blanks, build_queue, chapter_board,
-                     chapter_icon, expected_finish, grade_typing, parse_recite_text,
+                     chapter_icon, exam_summary, expected_finish, grade_typing, parse_recite_text,
                      extra_card_update, pending, pick_extra, queue_counts, toggle_mark,
                      update_mark)
 
@@ -75,6 +75,14 @@ async def save_mark(r, space_id: int, verse_id: int, mark: dict) -> None:
         log.info("북마크 저장 실패: %s", e)
 
 
+def typing_mode(member: dict | None) -> bool:
+    """진도판에서 채점 방식을 '타이핑'으로 골랐는가 (기본은 스스로 채점)."""
+    return bool(member) and member.get("grade_mode") == "type"
+
+
+TYPING_STAGES = ("4", "c")   # 주소 보고 암송 / 이어 말하기 — 타이핑 방식이면 입력창이 열린 문제로
+
+
 MARK_TOAST = {"on": "⭐ 자주 틀려서 북마크했어요", "off": "⭐ 세 번 연속 완벽! 북마크를 해제했어요"}
 
 
@@ -109,6 +117,43 @@ async def ensure_day(r, space_id: int, member: dict, day: dt.date, verses=None) 
     rec = {"space_id": space_id, "recite_date": day, "queue": queue, "sent_hours": []}
     await r.save_recite_day(rec)
     return rec
+
+
+async def weekly_recite_lines(r, space: dict, today: dt.date) -> list[str]:
+    """주간 리포트에 붙일 암송 진척. 참여하지 않았으면 빈 목록."""
+    try:
+        member = await r.get_member(space["id"])
+        if not member:
+            return []
+        verses = await course_verses(r, member.get("course", COURSE))
+        if not verses:
+            return []
+        start, end = dates.week_range(today)
+        ids = {v["id"] for v in verses}
+        cards = [c for c in await r.recite_cards(space["id"]) if c["verse_id"] in ids]
+        new_this_week = sum(1 for c in cards if start <= c["learned_on"] <= end)
+        learned, total = len(cards), len(verses)
+        passed = []
+        try:
+            since = dates.TZ.localize(dt.datetime.combine(start, dt.time(0)))
+            passed = sorted({e["chapter"] for e in await r.exams_since(space["id"], since)
+                             if e["kind"] == "chapter" and exam_summary(e["items"]).passed})
+        except Exception as e:   # 시험 테이블이 없는 경우 등
+            log.info("이번 주 시험 기록 불러오기 실패: %s", e)
+        status = await load_recite_status(r, space, today)
+        marks = await load_marks(r, space["id"])
+        n_marks = sum(1 for m in marks.values() if m.get("bookmarked"))
+        lines = ["", "📖 <b>계시록 암송</b>" + ("  ⏸ <i>쉬는 중</i>" if not member.get("active") else ""),
+                 f"• 이번 주 새로 외운 구절 <b>{new_this_week}절</b> "
+                 f"(전체 {learned}/{total}절, {learned / total * 100:.0f}%)"]
+        if passed:
+            lines.append("• 이번 주 🏅 통과: " + ", ".join(f"{ch}장" for ch in passed))
+        streak = status.streak if status else 0
+        lines.append(f"• 암송 🔥 연속 {streak}일 · ⭐ 북마크 {n_marks}절")
+        return lines
+    except Exception as e:
+        log.warning("주간 암송 진척 실패 space=%s: %s", space.get("id"), e)
+        return []
 
 
 async def load_recite_status(r, space: dict, today: dt.date) -> ReciteStatus | None:
@@ -210,26 +255,104 @@ async def _verse_pair(r, member_course: str, verse_id: int):
     return v, prev
 
 
+MAX_QUIZ_BUTTONS = 3
+
+
+async def quiz_rows(r, member: dict, day: dt.date, hour) -> list:
+    """암송 시간대에 나온 성구 퀴즈 중 아직 안 푼 것을 카드 버튼으로 (퀴즈와 암송을 한 메시지로).
+    카드가 다음 시간 카드로 제자리에서 바뀌어도 못 푼 퀴즈를 풀 수 있도록, 이번 시각까지의
+    안 푼 퀴즈를 최근 것부터 최대 3개."""
+    if hour is None:
+        return []
+    try:
+        qs = await r.questions_since(member["space_id"], day)
+    except Exception:
+        return []
+    start, _ = _hours(member)
+    open_qs = sorted((q for q in qs if q["quiz_date"] == day and start <= q["hour"] <= hour
+                      and q["answer_idx"] is None), key=lambda q: -q["hour"])[:MAX_QUIZ_BUTTONS]
+    return [[Btn(("📜 이번 시간 퀴즈" if q["hour"] == hour else "📜 지난 퀴즈") + f" ({q['hour']}시)",
+                 callback_data=f"qz:v:{q['id']}")] for q in open_qs]
+
+
+def _with_rows(markup, rows: list):
+    if not rows:
+        return markup
+    return InlineKeyboardMarkup([*(markup.inline_keyboard if markup else []), *rows])
+
+
+async def slot_done_view(r, member: dict, day: dt.date, queue: list[dict], hour):
+    text, markup = render_slot_done(day, queue, hour)
+    return text, _with_rows(markup, await quiz_rows(r, member, day, hour))
+
+
 async def render_item(r, member: dict, day: dt.date, queue: list[dict], idx: int, stage: str):
     v, prev = await _verse_pair(r, member.get("course", COURSE), queue[idx]["v"])
     if v is None:   # 본문이 지워진 경우
         return "📖 이 카드의 본문을 찾을 수 없어요.", None
     marks = await load_marks(r, member["space_id"])
-    return render_card(day, queue, idx, stage, v, prev,
-                       bookmarked=bool(marks.get(v["id"], {}).get("bookmarked")))
+    text, markup = render_card(day, queue, idx, stage, v, prev,
+                               bookmarked=bool(marks.get(v["id"], {}).get("bookmarked")))
+    return text, _with_rows(markup, await quiz_rows(r, member, day, queue[idx].get("s")))
+
+
+def typing_question(day: dt.date, queue: list[dict], idx: int, verse: dict, prev: dict | None,
+                    bookmarked: bool, user=None):
+    """답장 입력창이 열린 매일 카드 (타이핑 방식). 이 메시지 자체가 답장 대상이라 카드 번호는 0."""
+    item = queue[idx]
+    total, done = queue_counts(queue)
+    label = "➕ 더 복습" if item.get("x") else KIND_LABEL[item["k"]]
+    star = " ⭐" if bookmarked else ""
+    mention = f'<a href="tg://user?id={user.id}">{escape(user.first_name)}</a>님, ' if user else ""
+    lines = [f"📖 <b>계시록 암송</b> · {label}{star} · 오늘 {done}/{total}", ""]
+    if item["k"] == "chain" and prev:
+        lines += [f"<b>{escape(prev['ref'])}</b> {escape(prev['body'])}", "",
+                  f"⌨️ {mention}이어지는 <b>{escape(verse['ref'])}</b>을 이 메시지에 <b>답장</b>으로 보내 주세요."]
+    else:
+        lines.append(f"⌨️ {mention}<b>{escape(verse['ref'])}</b>을 암송해서 이 메시지에 <b>답장</b>으로 보내 주세요.")
+    lines += ["<i>띄어쓰기와 문장부호는 채점하지 않아요.</i>",
+              f"<code>#V{_daykey(day)}-{idx}-0</code>"]
+    return "\n".join(lines), ForceReply(selective=bool(user),
+                                        input_field_placeholder=f"{verse['ref']} 입력")
+
+
+async def render_typing_item(r, member: dict, day: dt.date, queue: list[dict], idx: int, user=None):
+    v, prev = await _verse_pair(r, member.get("course", COURSE), queue[idx]["v"])
+    if v is None:
+        return None
+    marks = await load_marks(r, member["space_id"])
+    return typing_question(day, queue, idx, v, prev, bool(marks.get(v["id"], {}).get("bookmarked")), user)
+
+
+async def show_card(context, query, space: dict, member: dict, day: dt.date, rec: dict, idx: int,
+                    stage: str, intro: str | None = None):
+    """매일 카드 한 장 보여 주기. 타이핑 방식이고 암송 단계(주소 보고/이어 말하기)면
+    지금 메시지를 지우고 답장 입력창이 열린 문제를 새로 보낸다 (입력창 메시지는 수정할 수 없어서)."""
+    r = repo(context)
+    if typing_mode(member) and stage in TYPING_STAGES:
+        typed = await render_typing_item(r, member, day, rec["queue"], idx,
+                                         query.from_user if query is not None else None)
+        if typed:
+            if query is not None:
+                await delete_quietly(context, space["chat_id"], query.message.message_id)
+            await send_to_space(context.bot, space, *typed)
+            return
+    text, markup = await render_item(r, member, day, rec["queue"], idx, stage)
+    await safe_edit(query, f"{intro}\n\n{text}" if intro else text, markup)
+
+
+async def show_after(context, query, space: dict, member: dict, day: dt.date, rec: dict, hour):
+    """채점 뒤: 같은 시간대의 다음 카드, 없으면 '이번 시간 완료'."""
+    nxt = _next_in_slot(rec["queue"], hour)
+    if nxt is not None:
+        await show_card(context, query, space, member, day, rec, nxt, _first_stage(rec["queue"][nxt]))
+        return
+    text, markup = await slot_done_view(repo(context), member, day, rec["queue"], hour)
+    await safe_edit(query, text, markup)
 
 
 def _next_in_slot(queue: list[dict], hour) -> int | None:
     return next((i for i in pending(queue) if queue[i]["s"] == hour), None)
-
-
-async def render_after(r, member, day, queue, hour, intro=None):
-    """채점 뒤: 같은 시간대의 다음 카드, 없으면 '이번 시간 완료'."""
-    nxt = _next_in_slot(queue, hour)
-    if nxt is not None:
-        text, markup = await render_item(r, member, day, queue, nxt, _first_stage(queue[nxt]))
-        return (f"{intro}\n\n{text}" if intro else text), markup
-    return render_slot_done(day, queue, hour, intro)
 
 
 # ---------------------------------------------------------------------------
@@ -297,14 +420,13 @@ async def on_recite_button(update: Update, context, space: dict, args: list[str]
         left = pending(queue)
         if not left:
             await query.answer("오늘 카드를 모두 마쳤어요!")
-            text, markup = render_slot_done(day, queue, hour)
+            text, markup = await slot_done_view(r, member, day, queue, hour)
             await safe_edit(query, text, markup)
             return
         queue[left[0]]["s"] = hour
         await r.save_recite_day(rec)
         await query.answer()
-        text, markup = await render_item(r, member, day, queue, left[0], _first_stage(queue[left[0]]))
-        await safe_edit(query, text, markup)
+        await show_card(context, query, space, member, day, rec, left[0], _first_stage(queue[left[0]]))
         return
 
     idx = int(args[1])
@@ -325,13 +447,11 @@ async def on_recite_button(update: Update, context, space: dict, args: list[str]
         if len(args) > 3 and args[3].isdigit():
             await delete_quietly(context, space["chat_id"], int(args[3]))
         await query.answer()
-        text, markup = await render_after(r, member, day, queue, item["s"])
-        await safe_edit(query, text, markup)
+        await show_after(context, query, space, member, day, rec, item["s"])
         return
     if item["g"] is not None:
         await query.answer("이미 마친 카드예요.")
-        text, markup = await render_after(r, member, day, queue, item["s"])
-        await safe_edit(query, text, markup)
+        await show_after(context, query, space, member, day, rec, item["s"])
         return
 
     if act.startswith("g"):
@@ -339,16 +459,14 @@ async def on_recite_button(update: Update, context, space: dict, args: list[str]
         event = await grade_item(r, space["id"], member, rec, idx, grade, day)
         await query.answer(MARK_TOAST.get(event)
                            or {2: "✅ 완벽!", 1: "🔸 조금만 더!", 0: "❌ 내일 다시 만나요"}[grade])
-        text, markup = await render_after(r, member, day, queue, item["s"])
-        await safe_edit(query, text, markup)
+        await show_after(context, query, space, member, day, rec, item["s"])
         return
 
     if act == "q":   # 바로 시험보기: 4단계를 건너뛰고 주소만 보고 암송
         item["q"] = True
         await r.save_recite_day(rec)
         await query.answer()
-        text, markup = await render_item(r, member, day, queue, idx, "4")
-        await safe_edit(query, text, markup)
+        await show_card(context, query, space, member, day, rec, idx, "4")
         return
 
     if act == "b":   # 북마크 켜고 끄기
@@ -375,8 +493,7 @@ async def on_recite_button(update: Update, context, space: dict, args: list[str]
         return
 
     await query.answer()
-    text, markup = await render_item(r, member, day, queue, idx, act)
-    await safe_edit(query, text, markup)
+    await show_card(context, query, space, member, day, rec, idx, act)
 
 
 async def delete_quietly(context, chat_id: int, message_id: int) -> bool:
@@ -461,7 +578,8 @@ async def handle_typing(update: Update, context, space: dict, daykey: str, idx: 
 
     result = grade_typing(typed, v["body"])
     event = await grade_item(r, space["id"], member, rec, idx, result.grade, day)
-    await retire_card(context, space, card_msg_id)
+    if card_msg_id:   # 0이면 입력창 문제 자체에 답한 것 (답장 대상으로 아래에서 지움)
+        await retire_card(context, space, card_msg_id)
     has_next = _next_in_slot(rec["queue"], item["s"]) is not None
     bookmarked = bool((await load_marks(r, space["id"])).get(item["v"], {}).get("bookmarked"))
     await reply_typing_result(context, space, msg, v, result, event,
@@ -489,6 +607,8 @@ async def render_board(r, space: dict, member: dict, intro: str | None = None):
     lines = [intro, ""] if intro else []
     lines.append("📖 <b>계시록 암송</b>" + ("  ⏸ <i>쉬는 중</i>" if not member.get("active") else ""))
     lines.append(f"하루 새 구절 <b>{member['daily_new']}절</b> · 카드 시간 <b>{start}~{end}시</b>")
+    lines.append("채점 방식 " + ("<b>⌨️ 타이핑</b> (암송 단계에서 입력창이 바로 열려요)"
+                                 if typing_mode(member) else "<b>👀 스스로</b> (정답 보고 직접 채점)"))
     if total:
         lines.append(f"진도 <b>{learned}/{total}절</b> ({learned / total * 100:.0f}%)")
         finish = expected_finish(learned, total, member["daily_new"], today)
@@ -528,6 +648,9 @@ async def render_board(r, space: dict, member: dict, intro: str | None = None):
     daily = [Btn(("✔ " if member["daily_new"] == n else "") + f"하루 {n}절", callback_data=f"rv:n:{n}")
              for n in DAILY_CHOICES]
     markup_rows += [daily[:3], daily[3:]]
+    mode = "type" if typing_mode(member) else "self"
+    markup_rows.append([Btn(("✔ " if mode == m else "") + label, callback_data=f"rv:g:{m}")
+                        for m, label in (("self", "👀 스스로 채점"), ("type", "⌨️ 타이핑 채점"))])
     markup_rows.append([Btn("⏸ 쉬기" if member.get("active") else "▶ 다시 시작", callback_data="rv:p")])
     return "\n".join(lines), InlineKeyboardMarkup(markup_rows)
 
@@ -558,9 +681,11 @@ async def cmd_recite(update: Update, context):
             return
         if arg.startswith("북마크"):
             text, markup = await recite_exam.render_bookmarks(r, space)
+            await msg.reply_text(text, reply_markup=markup)
         else:
-            text, markup = await recite_exam.exam_entry(r, space, member, arg[2:].strip())
-        await msg.reply_text(text, reply_markup=markup)
+            result = await recite_exam.exam_entry(r, space, member, arg[2:].strip())
+            await recite_exam.deliver_exam(context, space, member, result, msg=msg,
+                                           user=update.effective_user)
         return
 
     if not member:
@@ -579,6 +704,8 @@ async def cmd_recite(update: Update, context):
     elif arg in ("on", "다시"):
         member["active"] = True
         intro = "▶ 암송을 다시 시작해요!"
+    elif arg in ("타이핑", "스스로"):
+        intro = await _set_grade_mode(r, space, member, "type" if arg == "타이핑" else "self")
     elif arg in {str(n) for n in DAILY_CHOICES}:
         member["daily_new"] = int(arg)
         intro = f"하루 새 구절을 <b>{arg}절</b>로 바꿨어요. (내일 카드부터)"
@@ -594,6 +721,20 @@ async def cmd_recite(update: Update, context):
                              "daily_new": member["daily_new"], "hours": member.get("hours") or DEFAULT_HOURS})
     text, markup = await render_board(r, space, member, intro=intro)
     await msg.reply_text(text, reply_markup=markup)
+
+
+async def _set_grade_mode(r, space: dict, member: dict, mode: str) -> str:
+    """채점 방식 저장. 돌려주는 값은 진도판 맨 위에 보여 줄 안내."""
+    mode = "type" if mode == "type" else "self"
+    try:
+        await r.save_member({"space_id": space["id"], "grade_mode": mode})
+    except Exception as e:   # schema_recite_mode.sql 실행 전
+        log.warning("채점 방식 저장 실패: %s", e)
+        return "🌧️ 채점 방식을 저장하지 못했어요. 관리자에게 알려 주세요."
+    member["grade_mode"] = mode
+    if mode == "type":
+        return "⌨️ 채점 방식을 <b>타이핑</b>으로 바꿨어요. 다음 카드부터 입력창이 바로 열려요."
+    return "👀 채점 방식을 <b>스스로</b>로 바꿨어요."
 
 
 async def _start(r, space: dict, n: int) -> dict:
@@ -624,6 +765,8 @@ async def on_rv_button(update: Update, context, space: dict, args: list[str]):
         member["daily_new"] = int(args[1])
         await r.save_member({"space_id": space["id"], "daily_new": member["daily_new"]})
         intro = f"하루 새 구절을 <b>{args[1]}절</b>로 바꿨어요. (내일 카드부터)"
+    elif args[0] == "g":
+        intro = await _set_grade_mode(r, space, member, args[1])
     elif args[0] == "p":
         member["active"] = not member.get("active")
         await r.save_member({"space_id": space["id"], "active": member["active"]})
@@ -702,7 +845,12 @@ async def deliver_slot_card(context, space: dict, today: dt.date, text: str, mar
     from . import lastmsg
     cards: dict = context.bot_data.setdefault("recite_card_msg", {})
     prev = cards.get(space["id"])
-    if prev and prev[0] == today and lastmsg.last(space["chat_id"], space["thread_id"]) == prev[1]:
+    at_bottom = (prev and prev[0] == today
+                 and lastmsg.last(space["chat_id"], space["thread_id"]) == prev[1])
+    if at_bottom and isinstance(markup, ForceReply):
+        # 입력창이 열린 메시지는 수정할 수 없으므로, 맨 아래 이전 카드를 지우고 새로 보낸다
+        await delete_quietly(context, space["chat_id"], prev[1])
+    elif at_bottom:
         try:
             await context.bot.edit_message_text(chat_id=space["chat_id"], message_id=prev[1],
                                                 text=text, reply_markup=markup)
@@ -714,7 +862,10 @@ async def deliver_slot_card(context, space: dict, today: dt.date, text: str, mar
         cards[space["id"]] = (today, sent.message_id)
 
 
-async def issue_recite_slots(context, spaces: list[dict], now: dt.datetime, gap: float = 0.05):
+async def issue_recite_slots(context, spaces: list[dict], now: dt.datetime, gap: float = 0.05,
+                             quiz_held: dict | None = None):
+    """quiz_held: 같은 시각에 보류된 성구 퀴즈. 버튼 카드를 보내면 그 카드에 퀴즈 버튼이 붙으므로
+    보류 목록에서 뺀다 (입력창 문제는 버튼을 달 수 없어서 퀴즈는 따로 감)."""
     if now.minute > CATCH_UP_MINUTES:
         return
     r = repo(context)
@@ -762,9 +913,16 @@ async def issue_recite_slots(context, spaces: list[dict], now: dt.datetime, gap:
             await r.save_recite_day(rec)
             if not batch:
                 continue
-            text, markup = await render_item(r, member, today, rec["queue"], batch[0],
-                                             _first_stage(rec["queue"][batch[0]]))
-            await deliver_slot_card(context, space, today, text, markup)
+            stage = _first_stage(rec["queue"][batch[0]])
+            typed = (await render_typing_item(r, member, today, rec["queue"], batch[0])
+                     if typing_mode(member) and stage in TYPING_STAGES else None)
+            if typed:
+                await deliver_slot_card(context, space, today, *typed)
+            else:
+                text, markup = await render_item(r, member, today, rec["queue"], batch[0], stage)
+                await deliver_slot_card(context, space, today, text, markup)
+                if quiz_held is not None:
+                    quiz_held.pop(space["id"], None)   # 퀴즈는 이 카드의 버튼으로
         except Exception:
             log.exception("암송 카드 발송 실패 space=%s", space.get("id"))
         await asyncio.sleep(gap)

@@ -28,7 +28,7 @@ from .common import repo, safe_edit, send_to_space
 from .recite import (COURSE, PASS_RATE, chapter_board, chapter_icon, exam_card_update,
                      exam_summary, grade_typing, toggle_mark, update_mark)
 from .recite_handlers import (MARK_TOAST, bookmark_btn, course_verses, delete_quietly, edit_markup,
-                              load_marks, reply_typing_result, retire_card, save_mark)
+                              load_marks, reply_typing_result, retire_card, save_mark, typing_mode)
 
 MAX_BOOKMARK_BUTTONS = 15
 
@@ -193,7 +193,7 @@ async def start_exam(r, space: dict, member: dict, kind: str, chapter: int | Non
         chosen = [v for v in verses if v["chapter"] == chapter]
     if not chosen:
         return None, False
-    exam = await r.create_exam({"space_id": space["id"], "kind": kind, "chapter": chapter,
+    exam = await r.create_exam({"created_at": dates.now(), "space_id": space["id"], "kind": kind, "chapter": chapter,
                                 "items": [{"v": v["id"], "g": None} for v in chosen]})
     return exam, False
 
@@ -247,18 +247,36 @@ async def exam_entry(r, space: dict, member: dict, arg: str):
         return await _begin(r, space, member, "chapter", int(arg))
     if arg.startswith("북마크"):
         return await _begin(r, space, member, "bookmark", None)
-    return await render_picker(r, space, member)
+    return (*await render_picker(r, space, member), None)
 
 
 async def _begin(r, space, member, kind, chapter):
+    """(text, markup, 보여 줄 시험 또는 None)"""
     exam, resumed = await start_exam(r, space, member, kind, chapter)
     if exam is None:
         msg = ("⭐ 북마크한 구절이 없어요." if kind == "bookmark"
                else f"🌧️ {chapter}장을 찾을 수 없어요.")
-        return msg, None
+        return msg, None, None
     done = sum(i["g"] is not None for i in exam["items"])
     intro = f"▶ 이어서 시작해요 ({done}/{len(exam['items'])} 완료)" if resumed else None
-    return await _show_current(r, space, exam, intro)
+    return (*await _show_current(r, space, exam, intro), exam)
+
+
+async def deliver_exam(context, space: dict, member: dict, result, query=None, msg=None, user=None):
+    """시험 화면 보여 주기. 타이핑 방식이고 풀 문제가 남았으면 답장 입력창이 열린 문제를 새로 보내고
+    (이 메시지는 지움), 아니면 지금 메시지를 고치거나(query) 답장한다(msg)."""
+    text, markup, exam = result
+    if exam is not None and typing_mode(member):
+        idx, verse = await _next_verse(repo(context), exam)
+        if idx is not None:
+            if query is not None:
+                await delete_quietly(context, space["chat_id"], query.message.message_id)
+            await send_typing_question(context, space, exam, idx, verse, user)
+            return
+    if query is not None:
+        await safe_edit(query, text, markup)
+    else:
+        await msg.reply_text(text, reply_markup=markup)
 
 
 async def grade_exam(r, space: dict, member: dict, exam: dict, idx: int, grade: int):
@@ -307,29 +325,30 @@ async def on_rs(update: Update, context, space: dict, args: list[str]):
         return
     await query.answer()
     if not args:
-        text, markup = await render_picker(r, space, member)
+        result = (*await render_picker(r, space, member), None)
     elif args[0] == "b":
-        text, markup = await _begin(r, space, member, "bookmark", None)
+        result = await _begin(r, space, member, "bookmark", None)
     elif args[0][:1] in ("r", "o") and args[0][1:].isdigit():
-        text, markup = await _retry_or_resume(r, space, args[0][0], int(args[0][1:]))
+        result = await _retry_or_resume(r, space, args[0][0], int(args[0][1:]))
     else:
-        text, markup = await _begin(r, space, member, "chapter", int(args[0]))
-    await safe_edit(query, text, markup)
+        result = await _begin(r, space, member, "chapter", int(args[0]))
+    await deliver_exam(context, space, member, result, query=query, user=query.from_user)
 
 
 async def _retry_or_resume(r, space: dict, mode: str, exam_id: int):
     exam = await r.get_exam(space["id"], exam_id)
     if not exam:
-        return "🌧️ 시험을 찾을 수 없어요. <code>/rv 시험</code>으로 다시 시작해 주세요.", None
+        return "🌧️ 시험을 찾을 수 없어요. <code>/rv 시험</code>으로 다시 시작해 주세요.", None, None
     if mode == "o":   # 멈춘 다시 보기 시험 이어서
         done = sum(i["g"] is not None for i in exam["items"])
-        return await _show_current(r, space, exam, f"▶ 이어서 시작해요 ({done}/{len(exam['items'])} 완료)")
+        intro = f"▶ 이어서 시작해요 ({done}/{len(exam['items'])} 완료)"
+        return (*await _show_current(r, space, exam, intro), exam)
     missed = _missed(exam)
     if not missed:
-        return "🎉 다시 볼 구절이 없어요. 모두 완벽!", None
-    retry = await r.create_exam({"space_id": space["id"], "kind": "retry", "chapter": exam.get("chapter"),
+        return "🎉 다시 볼 구절이 없어요. 모두 완벽!", None, None
+    retry = await r.create_exam({"created_at": dates.now(), "space_id": space["id"], "kind": "retry", "chapter": exam.get("chapter"),
                                  "items": [{"v": i["v"], "g": None} for i in missed]})
-    return await _show_current(r, space, retry)
+    return (*await _show_current(r, space, retry), retry)
 
 
 async def on_ex(update: Update, context, space: dict, args: list[str]):
@@ -397,6 +416,9 @@ async def on_ex(update: Update, context, space: dict, args: list[str]):
         grade = int(act[1])
         event, newly_passed = await grade_exam(r, space, member, exam, idx, grade)
         await query.answer(MARK_TOAST.get(event) or {2: "✅ 완벽!", 1: "🔸 조금 틀림", 0: "❌ 못 외움"}[grade])
+        if typing_mode(member) and _next_idx(exam) is not None:   # 다음 문제는 입력창으로
+            await deliver_exam(context, space, member, ("", None, exam), query=query, user=query.from_user)
+            return
         text, markup = await _show_current(r, space, exam, newly_passed=newly_passed)
     elif act == "t":
         await query.answer()

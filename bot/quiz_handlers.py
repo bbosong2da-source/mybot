@@ -175,7 +175,19 @@ async def on_quiz_button(update: Update, context, space: dict, args: list[str]):
         return
 
     r = repo(context)
+    if args[0] == "v":   # 암송 카드의 [📜 이번 시간 퀴즈] → 같은 메시지를 퀴즈로
+        q = await r.get_question(space["id"], int(args[1]))
+        if not q:
+            await query.answer("퀴즈를 찾을 수 없어요.")
+            return
+        verse = next((v for v in await r.list_verses() if v["id"] == q.get("verse_id")), None)
+        await query.answer()
+        text, markup = render_quiz(q, verse if q["answer_idx"] is not None else None, combo=True)
+        await safe_edit(query, text, markup)
+        return
+
     qid, idx = int(args[0]), int(args[1])
+    combo = len(args) > 2 and args[2] == "c"
     q = await r.get_question(space["id"], qid)
     if not q or not 0 <= idx < len(q["options"]):
         await query.answer("문제를 찾을 수 없어요.")
@@ -184,7 +196,7 @@ async def on_quiz_button(update: Update, context, space: dict, args: list[str]):
 
     if q["answer_idx"] is not None:
         await query.answer("이미 푼 문제예요.")
-        text, markup = render_quiz(q, verse)
+        text, markup = render_quiz(q, verse, combo=combo)
         await safe_edit(query, text, markup)
         return
 
@@ -218,12 +230,15 @@ async def on_quiz_button(update: Update, context, space: dict, args: list[str]):
         progress = f"📜 오늘 퀴즈 {status.answered}/{status.target}"
         if status.done:
             progress += " — 🍋 오늘 퀴즈 완료!"
-    text, markup = render_quiz(q, verse, progress)
+    text, markup = render_quiz(q, verse, progress, combo=combo)
     await safe_edit(query, text, markup)
 
 
 # --- 매시 정각 출제 (jobs.minute_job에서 호출) -----------------------------------
-async def issue_due_quizzes(context, spaces: list[dict], now: dt.datetime, gap: float = 0.05):
+async def issue_due_quizzes(context, spaces: list[dict], now: dt.datetime, gap: float = 0.05,
+                            held: dict | None = None):
+    """매시 정각 출제. held가 주어지면 바로 보내지 않고 held[공간 id] = (공간, 문제)로 보류한다
+    (같은 시각 암송 카드에 버튼으로 붙이고, 못 붙인 것만 send_held_quizzes로 따로 보냄)."""
     if now.minute > CATCH_UP_MINUTES:
         return
     r = repo(context)
@@ -257,8 +272,19 @@ async def issue_due_quizzes(context, spaces: list[dict], now: dt.datetime, gap: 
                                          "hour": now.hour, **make_question(verse, verses, rng)})
             if q is None:
                 continue
+            if held is not None:
+                held[space["id"]] = (space, q)
+                continue
             text, markup = render_quiz(q)
             await send_to_space(context.bot, space, text, markup)
         except Exception:
             log.exception("퀴즈 출제 실패 space=%s", space.get("id"))
+        await asyncio.sleep(gap)
+
+
+async def send_held_quizzes(context, held: dict, gap: float = 0.05) -> None:
+    """암송 카드에 붙지 못하고 보류된 퀴즈를 따로 보낸다."""
+    for space, q in held.values():
+        text, markup = render_quiz(q)
+        await send_to_space(context.bot, space, text, markup)
         await asyncio.sleep(gap)

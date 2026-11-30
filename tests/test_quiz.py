@@ -149,7 +149,8 @@ async def test_admin_txt_upload(h):
 
 
 async def test_hourly_issue_answer_and_routine(h, monkeypatch):
-    await h.say("보고서")                       # 사용자 공간 생성 (기본 13~22시)
+    await h.say("보고서")                       # 사용자 공간 생성 (퀴즈는 기본 꺼짐)
+    await h.say("/q on", handler=quiz_handlers.cmd_quiz, args=["on"])   # 13~22시
     await admin_import(h)
 
     at(monkeypatch, 12, 0)
@@ -218,7 +219,7 @@ async def test_correct_answer_reduces_misses_and_completes_routine(h, monkeypatc
 
 
 async def test_stale_question_and_deleted_verse(h, monkeypatch):
-    await h.say("/q", handler=quiz_handlers.cmd_quiz)
+    await h.say("/q on", handler=quiz_handlers.cmd_quiz, args=["on"])
     await admin_import(h)
     at(monkeypatch, 13)
     await jobs.minute_job(h.ctx())
@@ -236,6 +237,8 @@ async def test_stale_question_and_deleted_verse(h, monkeypatch):
 async def test_quiz_settings_and_off(h, monkeypatch):
     await admin_import(h)
     msg = await h.say("/q", handler=quiz_handlers.cmd_quiz)
+    assert "꺼짐" in msg.text                                   # 새 방은 퀴즈 꺼짐으로 시작
+    msg = await h.say("/q on", handler=quiz_handlers.cmd_quiz, args=["on"])
     assert "13~22시" in msg.text and "하루 10문제" in msg.text
     msg = await h.say("/q 9-18", handler=quiz_handlers.cmd_quiz, args=["9-18"])
     assert "9~18시" in msg.text
@@ -267,9 +270,21 @@ async def test_no_quiz_until_four_verses(h, monkeypatch):
 
 async def test_quiz_info_button_and_night_check(h, monkeypatch):
     await h.say("보고서")
+    await h.say("/q on", handler=quiz_handlers.cmd_quiz, args=["on"])
     await admin_import(h)
     lst = await h.say("/l", handler=handlers.cmd_list)
     click = await h.click(lst, "qz:i")
     assert "자동으로 체크" in click.answers[0]
     await h.click(lst, "l:n")
     assert any("📜 성구 퀴즈 0/10" in t for t, _ in h.buttons(lst))   # 밤 점검 '남은 루틴'에도 표시
+
+
+
+async def test_new_space_quiz_off_existing_space_kept(h, monkeypatch):
+    await admin_import(h)
+    await h.say("보고서")                                       # 새 방: 퀴즈 꺼짐
+    old = await h.repo.create_space({"chat_id": 77, "thread_id": 0, "name": "예전 방",
+                                     "quiz_hours": "13-22"})   # 예전부터 있던 방은 설정 그대로
+    at(monkeypatch, 13)
+    await jobs.minute_job(h.ctx())
+    assert [q["space_id"] for q in h.repo.questions.values()] == [old["id"]]
