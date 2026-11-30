@@ -59,6 +59,7 @@ async def ensure_space(update: Update, context) -> dict:
             "chat_id": chat.id, "thread_id": thread,
             "name": name or fallback, "user_name": user_name,
             "notify_time": DEFAULT_NOTIFY_TIME, "disabled": False,
+            "quiz_hours": None,   # 성구 퀴즈는 기본 꺼짐 (/q on 으로 켬)
         })
 
     changes = {}
@@ -81,6 +82,7 @@ async def space_of_query(update: Update, context) -> dict:
             "chat_id": msg.chat.id, "thread_id": thread_of(msg),
             "name": getattr(msg.chat, "title", None) or "이름 없음",
             "notify_time": DEFAULT_NOTIFY_TIME, "disabled": False,
+            "quiz_hours": None,   # 성구 퀴즈는 기본 꺼짐 (/q on 으로 켬)
         })
     return space
 

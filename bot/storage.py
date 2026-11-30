@@ -270,6 +270,12 @@ class SupabaseRepo:
         rows = await self._run(lambda: self._t("recite_exams").insert(_to_db(row)))
         return rows[0]
 
+    async def exams_since(self, space_id: int, since: dt.datetime) -> list[dict]:
+        """since 이후에 시작해서 끝난 시험 (주간 리포트의 🏅 통과 장)."""
+        return await self._run(lambda: self._t("recite_exams").select("kind,chapter,items")
+                               .eq("space_id", space_id).eq("finished", True)
+                               .gte("created_at", since.isoformat()))
+
     async def get_exam(self, space_id: int, exam_id: int) -> dict | None:
         rows = await self._run(lambda: self._t("recite_exams").select("*")
                                .eq("space_id", space_id).eq("id", exam_id))
@@ -530,6 +536,13 @@ class MemoryRepo:
 
     async def save_mark(self, row):
         self.marks.setdefault((row["space_id"], row["verse_id"]), {}).update(row)
+
+    async def exams_since(self, space_id, since):
+        def naive(t):
+            return t.replace(tzinfo=None) if t.tzinfo else t
+        return [{**e, "items": [dict(i) for i in e["items"]]} for e in self.exams.values()
+                if e["space_id"] == space_id and e["finished"] and e.get("created_at")
+                and naive(e["created_at"]) >= naive(since)]
 
     async def create_exam(self, row):
         e = self._new({**row, "items": [dict(i) for i in row["items"]]}, finished=False)

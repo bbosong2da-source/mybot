@@ -206,7 +206,7 @@ def _render_edit(view: TodayView):
 
 
 # ---------------------------------------------------------------------------
-def render_week(rep: WeekReport):
+def render_week(rep: WeekReport, extra_lines: list[str] | None = None):
     lines = [f"🍃 <b>주간 리포트</b>  {fmt_short(rep.start)} ~ {fmt_short(rep.end)}", ""]
 
     rate = rep.task_rate
@@ -230,6 +230,7 @@ def render_week(rep: WeekReport):
                          f"  🔥{rw.streak} (최고 {rw.best})")
     else:
         lines.append("🐦‍⬛ 루틴: 등록된 루틴이 없어요. <code>/r 루틴</code>")
+    lines += extra_lines or []
     return "\n".join(lines), _markup([[Btn("📋 오늘 목록", callback_data="l")]])
 
 
@@ -287,8 +288,16 @@ def render_broadcast(b: dict, checked: set[int]):
 
 
 # ---------------------------------------------------------------------------
-def render_quiz(q: dict, verse: dict | None = None, today_progress: str | None = None):
-    """q: quiz_questions 행. 아직 안 풀었으면 보기 버튼, 풀었으면 정답과 본문."""
+def quiz_back_cb(q: dict) -> str:
+    """암송 카드 안에서 연 퀴즈 → 그 시간 암송 카드로 돌아가기 (rc:{날짜}:{시}:m)."""
+    return f"rc:{q['quiz_date'].strftime('%Y%m%d')}:{q['hour']}:m"
+
+
+def render_quiz(q: dict, verse: dict | None = None, today_progress: str | None = None,
+                combo: bool = False):
+    """q: quiz_questions 행. 아직 안 풀었으면 보기 버튼, 풀었으면 정답과 본문.
+    combo: 암송 카드 메시지 안에서 연 퀴즈 (보기 버튼에 :c, 맨 아래 '암송으로 돌아가기')."""
+    back = [[Btn("📖 암송 카드로 돌아가기", callback_data=quiz_back_cb(q))]] if combo else []
     hour = f" · {q['hour']}시" if q.get("hour") is not None else ""
     if q["kind"] == "ref2core":
         ask = f"<b>{escape(q['ref'])}</b>의 핵심 내용은?"
@@ -298,9 +307,10 @@ def render_quiz(q: dict, verse: dict | None = None, today_progress: str | None =
 
     answered = q.get("answer_idx")
     if answered is None:
-        rows = [[Btn(_cut(f"{'①②③④'[i]} {opt}", 64), callback_data=f"qz:{q['id']}:{i}")]
+        suffix = ":c" if combo else ""
+        rows = [[Btn(_cut(f"{'①②③④'[i]} {opt}", 64), callback_data=f"qz:{q['id']}:{i}{suffix}")]
                 for i, opt in enumerate(q["options"])]
-        return "\n".join(lines), _markup(rows)
+        return "\n".join(lines), _markup(rows + back)
 
     correct = q["correct_idx"]
     if answered == correct:
@@ -315,4 +325,4 @@ def render_quiz(q: dict, verse: dict | None = None, today_progress: str | None =
     for i, opt in enumerate(q["options"]):
         mark = "✅" if i == correct else ("❌" if i == answered else "▫️")
         rows.append([Btn(_cut(f"{mark} {opt}", 64), callback_data=NOOP)])
-    return "\n".join(lines), _markup(rows)
+    return "\n".join(lines), _markup(rows + back)

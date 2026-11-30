@@ -12,8 +12,8 @@ from . import dates
 from .common import load_state, load_today, repo, send_to_space
 from .config import WEEKLY_FALLBACK_TIME
 from .logic import build_week
-from .quiz_handlers import issue_due_quizzes
-from .recite_handlers import issue_recite_slots
+from .quiz_handlers import issue_due_quizzes, send_held_quizzes
+from .recite_handlers import issue_recite_slots, weekly_recite_lines
 from .views import render_today, render_week
 
 log = logging.getLogger(__name__)
@@ -51,8 +51,12 @@ async def minute_job(context):
         sent.discard(mark)
 
     spaces = await r.all_spaces()
-    await issue_due_quizzes(context, spaces, now, SEND_GAP)
-    await issue_recite_slots(context, spaces, now, SEND_GAP)
+    # 같은 시각 퀴즈와 암송 카드는 한 메시지로: 퀴즈는 보류했다가 암송 카드(버튼 카드)에
+    # [📜 이번 시간 퀴즈] 버튼으로 붙이고, 붙지 못한 것만 따로 보낸다
+    held: dict = {}
+    await issue_due_quizzes(context, spaces, now, SEND_GAP, held=held)
+    await issue_recite_slots(context, spaces, now, SEND_GAP, quiz_held=held)
+    await send_held_quizzes(context, held, SEND_GAP)
 
     for space in spaces:
         if space.get("disabled"):
@@ -75,8 +79,9 @@ async def minute_job(context):
                     await send_to_space(context.bot, space, text, markup)
             if weekly:
                 tasks, routines, _ = state
-                if tasks or routines:
-                    text, markup = render_week(build_week(*state, night_day))
+                recite_lines = await weekly_recite_lines(r, space, night_day)
+                if tasks or routines or recite_lines:
+                    text, markup = render_week(build_week(*state, night_day), recite_lines)
                     await send_to_space(context.bot, space, text, markup)
         except Exception:
             log.exception("밤 점검 실패 space=%s", space.get("id"))

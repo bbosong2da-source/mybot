@@ -299,3 +299,40 @@ async def test_retry_from_bookmark_exam(h, monkeypatch):
     assert "틀린 구절 다시 보기</b> · 1/1" in msg.text and "계 1:3" in msg.text
     await grade_all(h, msg, ["✅ 완벽"])
     assert "틀린 구절 다시 보기 결과" in msg.text and "⭐ 북마크만 시험" in buttons(h, msg)
+
+
+async def test_weekly_report_includes_recite_progress(h, monkeypatch):
+    # 11/7(토)이 속한 주: 11/1(일)~11/7(토)
+    msg = await h.say("/rv 시험 1", handler=recite_handlers.cmd_recite, args=["시험", "1"])
+    await grade_all(h, msg, ["✅ 완벽"] * 4)                   # 1장 통과 → 4절 외움
+    h.repo.marks[(h.sid, h.vid["계 2:1"])] = {"space_id": h.sid, "verse_id": h.vid["계 2:1"],
+                                             "bookmarked": True, "auto": False, "fails": 0, "streak": 0}
+    week = await h.say("/w", handler=handlers.cmd_week)
+    assert "📖 <b>계시록 암송</b>" in week.text
+    assert "이번 주 새로 외운 구절 <b>4절</b> (전체 4/5절, 80%)" in week.text
+    assert "이번 주 🏅 통과: 1장" in week.text
+    assert "⭐ 북마크 1절" in week.text
+
+    # 다음 주에는 '이번 주' 숫자가 0으로, 통과 줄은 없음
+    at(monkeypatch, NOV7 + dt.timedelta(days=7), 9)
+    week = await h.say("/w", handler=handlers.cmd_week)
+    assert "이번 주 새로 외운 구절 <b>0절</b> (전체 4/5절" in week.text
+    assert "🏅 통과" not in week.text
+
+
+async def test_weekly_report_without_recite_member(monkeypatch):
+    at(monkeypatch, NOV7, 9)
+    h = Harness()
+    await h.say("보고서")
+    week = await h.say("/w", handler=handlers.cmd_week)
+    assert "계시록 암송" not in week.text and "주간 리포트" in week.text
+
+
+async def test_saturday_weekly_sent_for_recite_only_member(h, monkeypatch):
+    # 할 일·루틴이 없어도 암송 참여자면 토요일 주간 리포트가 감
+    await h.say("/t 22:00", handler=handlers.cmd_time, args=["22:00"])
+    at(monkeypatch, NOV7, 22)                                   # 토요일
+    before = len(h.bot.sent)
+    await jobs.minute_job(h.ctx())
+    weekly = [m for m in h.bot.sent[before:] if "주간 리포트" in m.text]
+    assert weekly and "계시록 암송" in weekly[0].text

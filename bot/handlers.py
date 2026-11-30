@@ -27,7 +27,7 @@ WELCOME = (
     "/r 루틴 관리 — <code>/r 월수금 운동</code>으로 추가\n"
     "/w 주간 리포트 (일~토)\n"
     "/t 밤 점검 시각 — <code>/t 22:30</code>, 끄기 <code>/t off</code>\n"
-    "/q 성구 퀴즈 시간 — <code>/q 9-18</code>, 끄기 <code>/q off</code>\n"
+    "/q 성구 퀴즈 (기본 꺼짐) — 켜기 <code>/q on</code>, 시간 <code>/q 9-18</code>, 끄기 <code>/q off</code>\n"
     "/rv 계시록 암송 — 시작·진도판·설정\n"
     "/off · /on 이 방에서 봇 끄기·켜기\n\n"
     "💬 관리자에게 질문하려면 <code>질문: 내용</code>\n\n"
@@ -65,7 +65,8 @@ async def cmd_week(update: Update, context):
     space = await ensure_space(update, context)
     today = dates.today()
     rep = build_week(*await load_state(repo(context), space["id"], today), today)
-    text, markup = render_week(rep)
+    from .recite_handlers import weekly_recite_lines
+    text, markup = render_week(rep, await weekly_recite_lines(repo(context), space, today))
     await update.effective_message.reply_text(text, reply_markup=markup)
 
 

@@ -406,7 +406,7 @@ async def test_hourly_card_every_hour_with_extra_reviews(h, monkeypatch):
         lastmsg.reset()                                   # 매시간 다른 메시지가 끼었다고 보고 새 카드로 받기
         before = len(h.bot.sent)
         await jobs.minute_job(h.ctx())
-        new = [m for m in h.bot.sent[before:] if "계시록 암송</b>" in m.text]
+        new = [m for m in h.bot.sent[before:] if "계시록 암송</b> ·" in m.text]   # 카드만 (주간 리포트 제외)
         sent_by_hour[hour] = [m.text for m in new]           # 받은 순간의 내용
         for card in new:                                  # 받은 카드는 바로 풀기
             b = buttons(h, card)
