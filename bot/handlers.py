@@ -284,7 +284,9 @@ async def _forward_question(update, context, space, question: str):
         f"<i>이 메시지에 답장하거나</i> <code>/re {space['id']} 답변</code>"
     )
     try:
-        await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
+        sent = await context.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
+        from . import lastmsg
+        lastmsg.note(ADMIN_ID, 0, getattr(sent, "message_id", None))
         await msg.reply_text("🔒 질문을 관리자에게 전달했어요.")
     except Exception:
         await msg.reply_text("🌧️ 질문 전달에 실패했어요. 잠시 후 다시 시도해 주세요.")

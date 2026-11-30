@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 
 from bot import admin as admin_mod
-from bot import callbacks, dates, handlers, jobs
+from bot import callbacks, dates, handlers, jobs, lastmsg
 from bot.config import ADMIN_ID
 from bot.storage import MemoryRepo
 
@@ -77,6 +77,7 @@ class Harness:
         self.repo = MemoryRepo()
         self.bot_data = {"repo": self.repo}
         self.chat = NS(id=chat_id, type=chat_type, title="스터디 그룹")
+        lastmsg.reset()
         self.user = NS(id=user_id, first_name="다은", full_name="김다은")
         self.thread = thread
 
@@ -89,6 +90,7 @@ class Harness:
 
     async def say(self, text, reply_to=None, user=None, handler=None, args=None):
         msg = FakeMessage(self.bot, self.chat, text, self.thread, user or self.user, reply_to)
+        lastmsg.note(self.chat.id, self.thread, msg.message_id)   # 실제 봇의 track_update 역할
         await (handler or handlers.handle_message)(self.update(msg, user=user), self.ctx(args))
         return self.bot.last
 

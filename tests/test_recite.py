@@ -400,8 +400,10 @@ async def test_hourly_card_every_hour_with_extra_reviews(h, monkeypatch):
     await h.say("/q off", handler=quiz_handlers.cmd_quiz, args=["off"])
 
     sent_by_hour = {}
+    from bot import lastmsg
     for hour in range(14, 23):
         at(monkeypatch, NOV7, hour)
+        lastmsg.reset()                                   # 매시간 다른 메시지가 끼었다고 보고 새 카드로 받기
         before = len(h.bot.sent)
         await jobs.minute_job(h.ctx())
         new = [m for m in h.bot.sent[before:] if "계시록 암송</b>" in m.text]
@@ -436,3 +438,63 @@ async def test_daily_up_to_five(h, monkeypatch):
     await jobs.minute_job(h.ctx())
     rec = h.repo.rdays[(sid, NOV8)]
     assert len([q for q in rec["queue"] if q["k"] == "new"]) == 5
+
+
+
+async def test_slot_card_edited_in_place_when_nothing_after(h, monkeypatch):
+    await h.say("/rv 3", handler=recite_handlers.cmd_recite, args=["3"])
+    await h.say("/rv 14-22", handler=recite_handlers.cmd_recite, args=["14-22"])
+    await h.say("/t off", handler=handlers.cmd_time, args=["off"])
+    await h.say("/q off", handler=quiz_handlers.cmd_quiz, args=["off"])
+
+    at(monkeypatch, NOV7, 14)
+    before = len(h.bot.sent)
+    await jobs.minute_job(h.ctx())
+    first = h.bot.sent[-1]
+    assert len(h.bot.sent) == before + 1 and "계 1:1" in first.text   # 하루 첫 카드는 새 메시지
+
+    for label in ("⏭ 바로 시험보기", "👀 정답 보기", "✅ 완벽"):   # 버튼으로 풀기 (새 메시지 없음)
+        await h.click(first, buttons(h, first)[label])
+    assert "이번 시간 카드를 마쳤어요" in first.text
+
+    at(monkeypatch, NOV7, 15)                     # 그 사이 아무 메시지 없음 → 같은 카드를 바꿈
+    await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == before + 1
+    assert "계 1:2" in first.text and "1/4" in first.text
+
+    await h.say("장보기")                         # 내가 할 일을 입력 → 카드가 위로 밀림
+    at(monkeypatch, NOV7, 16)
+    n = len(h.bot.sent)
+    await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == n + 1 and "계 1:2" in h.bot.sent[-1].text   # 새 메시지 (안 푼 1:2부터)
+    assert "계 1:2" in first.text                 # 위로 밀린 이전 카드는 그대로 둠
+    third = h.bot.sent[-1]
+
+    await h.click(third, buttons(h, third)["⏭ 바로 시험보기"])   # 버튼만 누른 건 새 메시지가 아님
+    at(monkeypatch, NOV7, 17)
+    n = len(h.bot.sent)
+    await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == n                    # 남은 카드가 같은 메시지로
+
+
+async def test_first_card_of_day_and_restart_send_new(h, monkeypatch):
+    from bot import lastmsg
+    await h.say("/rv 1", handler=recite_handlers.cmd_recite, args=["1"])
+    await h.say("/rv 21-22", handler=recite_handlers.cmd_recite, args=["21-22"])
+    await h.say("/t off", handler=handlers.cmd_time, args=["off"])
+    await h.say("/q off", handler=quiz_handlers.cmd_quiz, args=["off"])
+    sid = next(iter(h.repo.members))
+    vid = {v["ref"]: v["id"] for v in h.repo.rverses.values()}
+    for ref in ("계 1:3", "계 1:4"):
+        h.repo.cards[(sid, vid[ref])] = {"space_id": sid, "verse_id": vid[ref], "box": 3,
+                                         "due_date": NOV7 + dt.timedelta(days=30), "learned_on": NOV7}
+    at(monkeypatch, NOV7, 21)
+    await jobs.minute_job(h.ctx())
+    n = len(h.bot.sent)
+    at(monkeypatch, NOV8, 21)                      # 다음 날 첫 카드: 맨 아래여도 새 메시지 (알림)
+    await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == n + 1
+    lastmsg.reset()                                # 봇 재시작으로 기억이 사라지면
+    at(monkeypatch, NOV8, 22)
+    await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == n + 2                # 안전하게 새 메시지
