@@ -498,3 +498,19 @@ async def test_first_card_of_day_and_restart_send_new(h, monkeypatch):
     at(monkeypatch, NOV8, 22)
     await jobs.minute_job(h.ctx())
     assert len(h.bot.sent) == n + 2                # 안전하게 새 메시지
+
+
+
+async def test_unanswered_card_stays_without_new_message(h, monkeypatch):
+    # 안 푼 카드는 다음 시간에도 같은 내용 → 텔레그램이 'not modified'를 돌려줘도 새로 보내지 않음
+    await h.say("/rv 1", handler=recite_handlers.cmd_recite, args=["1"])
+    await h.say("/rv 14-22", handler=recite_handlers.cmd_recite, args=["14-22"])
+    await h.say("/t off", handler=handlers.cmd_time, args=["off"])
+    at(monkeypatch, NOV7, 14)
+    await jobs.minute_job(h.ctx())
+    card, n = h.bot.sent[-1], len(h.bot.sent)
+    assert "계 1:1" in card.text
+    for hour in (15, 16, 17):                     # 아무것도 안 하고 몇 시간 지나도
+        at(monkeypatch, NOV7, hour)
+        await jobs.minute_job(h.ctx())
+    assert len(h.bot.sent) == n and "계 1:1" in card.text   # 새 메시지 없이 그 카드 그대로

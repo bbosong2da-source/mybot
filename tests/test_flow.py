@@ -3,6 +3,7 @@ import datetime as dt
 from types import SimpleNamespace as NS
 
 import pytest
+from telegram.error import BadRequest
 
 from bot import admin as admin_mod
 from bot import callbacks, dates, handlers, jobs, lastmsg
@@ -48,6 +49,9 @@ class FakeBot:
 
     async def edit_message_text(self, chat_id, message_id, text, reply_markup=None, **kw):
         m = next(m for m in self.sent if m.message_id == message_id)
+        if m.text == text and m.reply_markup == reply_markup:
+            raise BadRequest("Message is not modified: specified new message content and reply markup "
+                             "are exactly the same as a current content and reply markup of the message")
         m.text, m.reply_markup = text, reply_markup
         return m
 
@@ -65,6 +69,8 @@ class FakeQuery:
         self.answers.append(text)
 
     async def edit_message_text(self, text, reply_markup=None):
+        if self.message.text == text and self.message.reply_markup == reply_markup:
+            raise BadRequest("Message is not modified")
         self.message.text, self.message.reply_markup = text, reply_markup
 
     async def edit_message_reply_markup(self, reply_markup=None):
