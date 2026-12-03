@@ -855,8 +855,11 @@ async def deliver_slot_card(context, space: dict, today: dt.date, text: str, mar
             await context.bot.edit_message_text(chat_id=space["chat_id"], message_id=prev[1],
                                                 text=text, reply_markup=markup)
             return
-        except Exception as e:   # 지워졌거나 수정할 수 없으면 새로 보냄
-            log.info("암송 카드 제자리 갱신 실패, 새로 보냄: %s", e)
+        except Exception as e:
+            if "not modified" in str(e).lower():
+                # 안 푼 카드가 다음 시간에도 그대로 나와 내용이 같은 경우: 이미 맨 아래에 있으니 그대로 둔다
+                return
+            log.info("암송 카드 제자리 갱신 실패, 새로 보냄: %s", e)   # 지워졌거나 수정할 수 없음
     sent = await send_to_space(context.bot, space, text, markup)
     if sent is not None:
         cards[space["id"]] = (today, sent.message_id)
