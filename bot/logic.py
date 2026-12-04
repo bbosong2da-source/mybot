@@ -10,6 +10,11 @@ from .dates import sun_index, week_range
 DAY = dt.timedelta(days=1)
 
 
+def is_daily(days: list[int]) -> bool:
+    """매일 루틴인가. 요일을 골라 둔 루틴은 할 일 쪽('🗓 요일 할 일')에 보이고 연속 기록을 세지 않는다."""
+    return sorted(set(days)) == [0, 1, 2, 3, 4, 5, 6]
+
+
 def routine_due(days: list[int], d: dt.date) -> bool:
     return sun_index(d) in days
 
@@ -67,7 +72,8 @@ class TaskItem:
 @dataclass
 class TodayView:
     today: dt.date
-    routines: list[RoutineItem] = field(default_factory=list)
+    routines: list[RoutineItem] = field(default_factory=list)   # 매일 루틴 (🔥 연속 기록)
+    weekly: list[RoutineItem] = field(default_factory=list)     # 요일 루틴 → 할 일 쪽, 연속 기록 없음
     categories: list[tuple[str, list[TaskItem]]] = field(default_factory=list)
     upcoming: list[dict] = field(default_factory=list)
     quiz: object | None = None   # quiz.QuizStatus — 오늘의 루틴처럼 보여 주는 성구 퀴즈
@@ -83,7 +89,7 @@ class TodayView:
 
     @property
     def has_today(self) -> bool:
-        return bool(self.routines or self.categories or self.quiz or self.recite)
+        return bool(self.routines or self.weekly or self.categories or self.quiz or self.recite)
 
     @property
     def is_empty(self) -> bool:
@@ -91,7 +97,7 @@ class TodayView:
 
     @property
     def all_clear(self) -> bool:
-        return (self.has_today and all(r.done_today for r in self.routines)
+        return (self.has_today and all(r.done_today for r in self.routines + self.weekly)
                 and not self.open_tasks and (self.quiz is None or self.quiz.done)
                 and (self.recite is None or self.recite.is_done))
 
@@ -107,10 +113,11 @@ def build_today(tasks: list[dict], routines: list[dict], logs: dict[int, set[dt.
     for r in routines:
         if routine_due(r["days"], today):
             done = logs.get(r["id"], set())
-            view.routines.append(RoutineItem(
+            daily = is_daily(r["days"])
+            (view.routines if daily else view.weekly).append(RoutineItem(
                 routine=r,
                 done_today=today in done,
-                streak=current_streak(r["days"], done, today, r["created_on"]),
+                streak=current_streak(r["days"], done, today, r["created_on"]) if daily else 0,
             ))
 
     grouped: dict[str, list[TaskItem]] = {}
