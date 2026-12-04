@@ -28,7 +28,7 @@ from telegram import InlineKeyboardButton as Btn
 from telegram import InlineKeyboardMarkup
 
 from .dates import WEEKDAYS, days_label, fmt_long, fmt_short
-from .logic import TaskItem, TodayView, WeekReport, best_streak, current_streak
+from .logic import TaskItem, TodayView, WeekReport, best_streak, current_streak, is_daily
 
 MAX_LIST_TASKS = 60
 MAX_NIGHT_TASKS = 20
@@ -70,6 +70,27 @@ def _recite_label(s) -> str:
     return f"{icon} 📖 계시록 암송 {s.done}/{s.total}{fire}"
 
 
+WEEKLY_TITLE = "🗓 요일 할 일"
+WEEKLY_KEY = "__weekly__"   # render_today(expanded=...)에서 요일 할 일 칸을 펼칠 때
+
+
+def _weekly_label(r) -> str:
+    return _cut(f"{'🎓' if r.done_today else '🥚'} {r.routine['title']}")
+
+
+def _weekly_rows(view: TodayView, mode: str, expanded: str | None = None, pending_only: bool = False):
+    """요일 루틴을 할 일처럼: 🥚/🎓, 연속 기록 없음, 다 끝내면 한 줄로 접힘 (목록 화면)."""
+    items = [r for r in view.weekly if not (pending_only and r.done_today)]
+    if not items:
+        return []
+    if mode == "l" and all(r.done_today for r in items) and expanded != WEEKLY_KEY:
+        return [[Btn(f"🌾 {WEEKLY_TITLE[2:]} 완료 ({len(items)}) ▸", callback_data="cx:w")]]
+    title = f"🔽 {WEEKLY_TITLE[2:]} 접기" if expanded == WEEKLY_KEY else WEEKLY_TITLE
+    rows = [[Btn(title, callback_data="l" if expanded == WEEKLY_KEY else NOOP)]]
+    rows += [[Btn(_weekly_label(r), callback_data=f"r:{mode}:{r.routine['id']}")] for r in items]
+    return rows
+
+
 def _routine_rows(view: TodayView, mode: str, pending_only: bool = False):
     items = [r for r in view.routines if not (pending_only and r.done_today)]
     show_quiz = view.quiz is not None and not (pending_only and view.quiz.done)
@@ -93,9 +114,9 @@ def _stats_line(view: TodayView) -> str:
                 + (1 if view.recite and view.recite.is_done else 0))
         parts.append(f"🐦‍⬛ 루틴 {done}/{total}")
     items = view.task_items
-    if items:
-        done = sum(i.done for i in items)
-        parts.append(f"🎓 할 일 {done}/{len(items)}")
+    if items or view.weekly:
+        done = sum(i.done for i in items) + sum(r.done_today for r in view.weekly)
+        parts.append(f"🎓 할 일 {done}/{len(items) + len(view.weekly)}")
     return " · ".join(parts)
 
 
@@ -133,7 +154,7 @@ def render_today(view: TodayView, mode: str = "l", intro: str | None = None,
                   "채팅창에 할 일을 적거나 <code>/r 루틴</code>으로 루틴을 만들어 보세요."]
     text = "\n".join(lines) + _upcoming_text(view)
 
-    rows = _routine_rows(view, "l")
+    rows = _routine_rows(view, "l") + _weekly_rows(view, "l", expanded)
     shown = hidden = 0
     for cat, items in view.categories:
         if all(i.done for i in items) and cat != expanded:
@@ -172,7 +193,7 @@ def _render_night(view: TodayView, intro: str | None):
         lines += ["", "남은 루틴을 확인해 보세요!"]
     text = "\n".join(lines) + _upcoming_text(view)
 
-    rows = _routine_rows(view, "n", pending_only=True)
+    rows = _routine_rows(view, "n", pending_only=True) + _weekly_rows(view, "n", pending_only=True)
     for item in open_tasks[:MAX_NIGHT_TASKS]:
         tid = item.task["id"]
         rows.append([Btn(_task_label(item), callback_data=NOOP)])
@@ -226,8 +247,9 @@ def render_week(rep: WeekReport, extra_lines: list[str] | None = None):
         lines.append("🐦‍⬛ <b>루틴</b>")
         for rw in rep.routines:
             harvest = " 🍋" if rw.scheduled and rw.done == rw.scheduled else ""
-            lines.append(f"• {escape(rw.routine['title'])} — {rw.done}/{rw.scheduled}{harvest}"
-                         f"  🔥{rw.streak} (최고 {rw.best})")
+            fire = f"  🔥{rw.streak} (최고 {rw.best})" if is_daily(rw.routine["days"]) else \
+                f"  <i>({days_label(rw.routine['days'])})</i>"
+            lines.append(f"• {escape(rw.routine['title'])} — {rw.done}/{rw.scheduled}{harvest}{fire}")
     else:
         lines.append("🐦‍⬛ 루틴: 등록된 루틴이 없어요. <code>/r 루틴</code>")
     lines += extra_lines or []
@@ -243,7 +265,8 @@ def render_routines(routines: list[dict], logs: dict[int, set[dt.date]], today: 
         lines.append("\n아직 루틴이 없어요.")
     for r in routines:
         streak = current_streak(r["days"], logs.get(r["id"], set()), today, r["created_on"])
-        lines.append(f"• {escape(r['title'])} — {days_label(r['days'])} · 🔥{streak}")
+        fire = f" · 🔥{streak}" if is_daily(r["days"]) else " · 🗓 할 일 쪽에 표시"
+        lines.append(f"• {escape(r['title'])} — {days_label(r['days'])}{fire}")
         rows.append([Btn(_cut(f"⚙️ {r['title']} ({days_label(r['days'])})"), callback_data=f"rm:{r['id']}")])
     lines += ["", "<b>추가하기</b>",
               "<code>/r 영단어 30개</code> → 매일",
@@ -255,9 +278,11 @@ def render_routines(routines: list[dict], logs: dict[int, set[dt.date]], today: 
 def render_routine_detail(r: dict, logs: set[dt.date], today: dt.date):
     streak = current_streak(r["days"], logs, today, r["created_on"])
     best = best_streak(r["days"], logs, today, r["created_on"])
+    record = (f"🔥 연속 {streak}일 · 최고 {best}일" if is_daily(r["days"])
+              else "🗓 요일 루틴은 할 일 쪽에 보이고 연속 기록은 세지 않아요.")
     text = (f"⚙️ <b>{escape(r['title'])}</b>\n"
             f"요일: {days_label(r['days'])}\n"
-            f"🔥 연속 {streak}일 · 최고 {best}일\n\n"
+            f"{record}\n\n"
             f"요일 버튼을 눌러 켜고 끌 수 있어요.")
     day_row = [Btn(("✅" if i in r["days"] else "▫️") + WEEKDAYS[i], callback_data=f"rd:{r['id']}:{i}")
                for i in range(7)]

@@ -12,7 +12,7 @@ from .quiz_handlers import on_quiz_button
 from .recite_exam import on_ex, on_rb, on_rk, on_rs
 from .recite_handlers import on_recite_button, on_rv_button
 from .common import load_today, repo, safe_edit, send_to_space, space_of_query
-from .views import (render_broadcast, render_routine_delete_confirm, render_routine_detail,
+from .views import (WEEKLY_KEY, render_broadcast, render_routine_delete_confirm, render_routine_detail,
                     render_routines, render_today)
 
 POP_CHEERS = [
@@ -76,10 +76,14 @@ async def _expired_night(query):
 async def _expand_section(update, context, space, args):
     """접힌 '다 끝낸 섹션'을 펼친다. 섹션 이름은 64바이트 제한 때문에 할 일 id로 찾는다."""
     query = update.callback_query
-    task = await repo(context).get_task(space["id"], int(args[0]))
     await query.answer()
+    if args[0] == "w":   # 다 끝낸 '🗓 요일 할 일' 칸
+        expanded = WEEKLY_KEY
+    else:
+        task = await repo(context).get_task(space["id"], int(args[0]))
+        expanded = task["category"] if task else None
     view = await load_today(repo(context), space, dates.today())
-    text, markup = render_today(view, "l", expanded=task["category"] if task else None)
+    text, markup = render_today(view, "l", expanded=expanded)
     await safe_edit(query, text, markup)
 
 
